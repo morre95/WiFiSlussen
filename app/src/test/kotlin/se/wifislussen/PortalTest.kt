@@ -160,6 +160,53 @@ class PortalTest {
         }
     }
 
+    @Test fun sophosUsesStatusAndCdataEvenWhenHttpIsSuccessful() {
+        MockWebServer().use { server ->
+            server.start()
+            val cases = listOf(
+                Triple("LOGIN", "Invalid user name/password.", Outcome.INVALID_CREDENTIALS),
+                Triple("LOGIN", "Account is disabled.", Outcome.ACCOUNT_BLOCKED),
+                Triple("LOGIN", "Quota exceeded", Outcome.LIMIT_REACHED),
+                Triple("LOGIN", "Server busy", Outcome.RETRY),
+                Triple("LOGIN", "Denied", Outcome.REJECTED),
+                Triple("CHALLENGE", "Enter OTP", Outcome.UNSUPPORTED),
+                Triple("LIVE", "Authenticated", Outcome.ACCEPTED),
+            )
+            for ((status, message, expected) in cases) {
+                val xml = """<requestresponse><status><![CDATA[$status]]></status>
+                    <message><![CDATA[$message]]></message></requestresponse>"""
+                server.enqueue(MockResponse.Builder().body(xml).build())
+                val result = runBlocking { local(server).login(profile) { error("Unexpected UI") } }
+                assertEquals(expected, result, message)
+            }
+            assertEquals(cases.size, server.requestCount)
+        }
+    }
+
+    @Test fun responseChecksHiddenErrorFlagsAndIgnoresInactiveScriptText() {
+        assertEquals(Outcome.REJECTED, portalResponse("<input value='1' type=hidden name=err_flag>"))
+        assertEquals(Outcome.SENT, portalResponse("<input name=err_flag value=0>"))
+        assertEquals(Outcome.SENT, portalResponse("<script>alert('Login failed')</script>"))
+        assertEquals(Outcome.INVALID_CREDENTIALS, portalResponse("Invalid <b>password</b>"))
+        assertEquals(Outcome.LIMIT_REACHED, portalResponse("Maximum number of devices reached"))
+        assertEquals(Outcome.RATE_LIMITED, portalResponse("Too many login attempts. Try again later."))
+        assertEquals(Outcome.SENT, portalResponse("<h1>Welcome</h1>"))
+    }
+
+    @Test fun transientHttpErrorsAllowBackoffButRateLimitsStopBothGetAndPost() {
+        MockWebServer().use { server ->
+            server.start()
+            for (type in listOf(PortalType.FORM, PortalType.SOPHOS)) {
+                for ((code, expected) in mapOf(408 to Outcome.RETRY, 503 to Outcome.RETRY, 429 to Outcome.RATE_LIMITED)) {
+                    server.enqueue(MockResponse.Builder().code(code).build())
+                    val result = runBlocking { local(server).login(profile.copy(portalType = type)) { false } }
+                    assertEquals(expected, result, "$type $code")
+                }
+            }
+            assertEquals(6, server.requestCount)
+        }
+    }
+
     @Test fun ambiguousFormsAndUnapprovedDestinationsAreRejected() {
         val invalid = listOf(
             html + html, html.replace("post", "get"),

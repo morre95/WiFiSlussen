@@ -47,10 +47,22 @@ class SessionTest {
         assertEquals(1, sent)
     }
 
-    @Test fun noRetryOnRejection() = runTest {
+    @Test fun acceptedLoginWaitsForValidationWithoutResubmitting() = runTest {
         var attempts = 0
-        val result = loginSession({ attempts++; Outcome.REJECTED }, {})
-        assertEquals(Outcome.REJECTED, result)
+        var sent = 0
+        val result = loginSession({ attempts++; Outcome.ACCEPTED }, { sent++ })
+        assertEquals(Outcome.ACCEPTED, result)
         assertEquals(1, attempts)
+        assertEquals(1, sent)
+    }
+
+    @Test fun noRetryOnRejection() = runTest {
+        for (outcome in listOf(Outcome.REJECTED, Outcome.INVALID_CREDENTIALS, Outcome.ACCOUNT_BLOCKED,
+            Outcome.LIMIT_REACHED, Outcome.RATE_LIMITED, Outcome.UNSUPPORTED, Outcome.CANCELLED)) {
+            var attempts = 0
+            val result = loginSession({ attempts++; outcome }, { error("unexpected success") })
+            assertEquals(outcome, result)
+            assertEquals(1, attempts)
+        }
     }
 }

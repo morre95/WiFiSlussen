@@ -43,8 +43,7 @@ private class FormCookies : CookieJar {
 }
 
 private data class Landing(val target: String? = null, val page: PortalPage? = null)
-
-enum class Outcome { SENT, RETRY, REJECTED, UNSUPPORTED, CANCELLED }
+private class PortalFailure(val outcome: Outcome) : IOException()
 
 class PortalClient(base: OkHttpClient) {
     private val client = base.newBuilder()
@@ -79,7 +78,11 @@ class PortalClient(base: OkHttpClient) {
     suspend fun login(profile: Profile, confirm: suspend (PortalForm) -> Boolean): Outcome {
         if (profile.portalType == PortalType.SOPHOS) return sophos(profile)
         val url = requireNotNull(secureUrl(profile.portalUrl))
-        val page = readPage(url) ?: return Outcome.UNSUPPORTED
+        val page = try {
+            readPage(url) ?: return Outcome.UNSUPPORTED
+        } catch (e: PortalFailure) {
+            return e.outcome
+        }
         val form = withContext(Dispatchers.Default) { page.form() } ?: return Outcome.UNSUPPORTED
         if (profile.portalType == PortalType.ASSISTED_FORM && !confirm(form)) return Outcome.CANCELLED
         return submit(profile, form)
@@ -101,6 +104,7 @@ class PortalClient(base: OkHttpClient) {
     private suspend fun getLanding(url: String, transport: OkHttpClient): Landing {
         val request = Request.Builder().url(url).build()
         return execute(request, transport) { response ->
+            httpFailure(response.code)?.let { throw PortalFailure(it) }
             when {
                 response.code in listOf(301, 302, 303, 307, 308) ->
                     Landing(target = response.headers("Location").singleOrNull())
@@ -135,15 +139,9 @@ class PortalClient(base: OkHttpClient) {
 
     private suspend fun post(url: HttpUrl, body: FormBody): Outcome =
         execute(Request.Builder().url(url).post(body).build()) { response ->
-            val snippet = response.peekBody(8192).string()
-            when {
-                response.code in 400..499 -> Outcome.REJECTED
-                response.code >= 500 -> Outcome.RETRY
-                snippet.contains("invalid password", true) ||
-                    snippet.contains("invalid credentials", true) ||
-                    snippet.contains("login failed", true) -> Outcome.REJECTED
-                // A 200 or redirect alone never counts as success. Wait for Android validation.
-                response.isSuccessful || response.isRedirect -> Outcome.SENT
+            httpFailure(response.code) ?: when {
+                response.isRedirect -> Outcome.SENT
+                response.isSuccessful -> portalResponse(response.peekBody(32_768).string())
                 else -> Outcome.RETRY
             }
         }

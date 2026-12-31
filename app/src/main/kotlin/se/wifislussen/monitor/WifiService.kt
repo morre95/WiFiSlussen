@@ -148,8 +148,13 @@ class WifiService : Service() {
             update("Kontrollerar anslutningen…")
             manager.reportNetworkConnectivity(wifi.network, true)
         })
-        submitted = null
+        if (result != Outcome.ACCEPTED) submitted = null
         update(when (result) {
+            Outcome.ACCEPTED -> "Portalen godkände inloggningen. Väntar på internet."
+            Outcome.INVALID_CREDENTIALS -> "Kontrollera användarnamn och lösenord."
+            Outcome.ACCOUNT_BLOCKED -> "Kontot är spärrat eller har gått ut. Kontakta nätägaren."
+            Outcome.LIMIT_REACHED -> "Kontots kvot eller enhetsgräns har nåtts."
+            Outcome.RATE_LIMITED -> "För många försök. Vänta innan du försöker igen."
             Outcome.REJECTED -> "Inloggningen nekades. Kontrollera kontot."
             Outcome.CANCELLED -> "Formuläret avbröts. Kontrollera tillgänglighetstjänsten."
             Outcome.UNSUPPORTED -> "Kontrollera HTTPS-adressen eller logga in manuellt."

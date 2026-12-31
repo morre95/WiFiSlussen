@@ -34,6 +34,10 @@ suspend fun loginSession(
             Outcome.RETRY
         }
         when (result) {
+            Outcome.ACCEPTED -> {
+                sent()
+                return result
+            }
             Outcome.SENT -> {
                 sent()
                 delay(8_000)
