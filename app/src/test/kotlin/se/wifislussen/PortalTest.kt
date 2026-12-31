@@ -22,7 +22,9 @@ class PortalTest {
     // Only the test transport rewrites HTTPS to the in-process loopback server.
     private fun local(server: MockWebServer) = PortalClient(OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
-        chain.proceed(request.newBuilder().url(server.url(request.url.encodedPath)).build())
+        val url = server.url("/").newBuilder().encodedPath(request.url.encodedPath)
+            .encodedQuery(request.url.encodedQuery).build()
+        chain.proceed(request.newBuilder().url(url).build())
     }.build())
 
     @Test fun sophosEncodesAndNeverReplaysRedirect() {
@@ -54,6 +56,83 @@ class PortalTest {
             assertEquals("/login", post.url.encodedPath)
             assertEquals("session=abc", post.headers["Cookie"])
             assertEquals("token=x%26y&send=ok&email=a%2Bb&pass=x%26%3Dy", post.body!!.utf8())
+        }
+    }
+
+    @Test fun relativeRedirectsKeepFreshCookiesAndResolveActionAgainstFinalPage() {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().code(302).addHeader("Location", "/guest/start")
+                .addHeader("Set-Cookie", "session=old; Path=/").build())
+            server.enqueue(MockResponse.Builder().addHeader("Set-Cookie", "nonce=abc; Path=/guest/")
+                .body("""<meta http-equiv="Refresh" content="0; URL='next/form?id=7'">""").build())
+            server.enqueue(MockResponse.Builder().addHeader("Set-Cookie", "session=new; Path=/")
+                .body(html.replace("/login", "../submit")).build())
+            server.enqueue(MockResponse.Builder().code(204).build())
+            val result = runBlocking {
+                local(server).login(profile.copy(portalType = PortalType.FORM)) { error("Unexpected UI") }
+            }
+            assertEquals(Outcome.SENT, result)
+            assertEquals("/portal", server.takeRequest().url.encodedPath)
+            assertEquals("session=old", server.takeRequest().headers["Cookie"])
+            val form = server.takeRequest()
+            assertEquals("/guest/next/form", form.url.encodedPath)
+            assertEquals("id=7", form.url.query)
+            val post = server.takeRequest()
+            assertEquals("POST", post.method)
+            assertEquals("/guest/submit", post.url.encodedPath)
+            assertEquals("nonce=abc; session=new", post.headers["Cookie"])
+            assertTrue(post.body!!.utf8().contains("token=x%26y"))
+        }
+    }
+
+    @Test fun discoveryKeepsTheEntryPointAndDiscardsPlaintextCookies() {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().addHeader("Set-Cookie", "untrusted=1; Path=/")
+                .body("""<meta http-equiv=refresh content="0;url=$page">""").build())
+            server.enqueue(MockResponse.Builder().code(303).addHeader("Location", "/dynamic?id=1").build())
+            server.enqueue(MockResponse.Builder().body(html).build())
+            val suggestion = runBlocking { local(server).discover() }
+            assertEquals(page, suggestion.url)
+            assertEquals("email · pass", suggestion.fields)
+            repeat(3) { assertNull(server.takeRequest().headers["Cookie"]) }
+        }
+    }
+
+    @Test fun unsafeOrAmbiguousRedirectsNeverReceiveCredentials() {
+        val cases = listOf("//other.example/", "http://guest.example:8090/",
+            "https://guest.example:8080/", "https://user@guest.example:8090/", "/portal")
+            .map { MockResponse.Builder().code(307).addHeader("Location", it).build() } +
+            listOf(
+                MockResponse.Builder().code(302).addHeader("Location", "/a").addHeader("Location", "/b").build(),
+                MockResponse.Builder().body("""<meta http-equiv=refresh content="0;url=//other.example">$html""").build(),
+                MockResponse.Builder().body("""<meta http-equiv=refresh content="0">$html""").build(),
+            )
+        MockWebServer().use { server ->
+            server.start()
+            cases.forEachIndexed { index, response ->
+                server.enqueue(response)
+                val result = runBlocking {
+                    local(server).login(profile.copy(portalType = PortalType.FORM)) { error("Unexpected UI") }
+                }
+                assertEquals(Outcome.UNSUPPORTED, result)
+                assertEquals(index + 1, server.requestCount)
+                assertEquals("GET", server.takeRequest().method)
+            }
+        }
+    }
+
+    @Test fun onlyFiveRedirectsAreFollowed() {
+        MockWebServer().use { server ->
+            server.start()
+            repeat(6) { server.enqueue(MockResponse.Builder().code(308).addHeader("Location", "/step$it").build()) }
+            server.enqueue(MockResponse.Builder().body(html).build())
+            val result = runBlocking {
+                local(server).login(profile.copy(portalType = PortalType.FORM)) { error("Unexpected UI") }
+            }
+            assertEquals(Outcome.UNSUPPORTED, result)
+            assertEquals(6, server.requestCount)
         }
     }
 

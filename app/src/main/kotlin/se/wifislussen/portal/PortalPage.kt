@@ -25,8 +25,24 @@ internal fun HttpUrl.sameOrigin(other: HttpUrl) =
 internal fun HttpUrl.sophosEndpoint() = newBuilder()
     .encodedPath("/login.xml").query(null).fragment(null).build()
 
+internal fun HttpUrl.redirectTarget(raw: String): HttpUrl? {
+    if (raw.isBlank() || raw.any { it.isISOControl() || it == '\\' }) return null
+    val next = resolve(raw.trim()) ?: return null
+    return next.takeIf { sameOrigin(it) && secureUrl(it.toString()) != null }
+}
+
 internal class PortalPage(private val url: HttpUrl, html: String) {
     private val page = Jsoup.parse(html, url.toString())
+
+    /** A missing target means no refresh. An ambiguous refresh must stop navigation. */
+    fun metaRefresh(): String? {
+        val tags = page.select("meta[http-equiv=refresh]")
+        if (tags.isEmpty()) return null
+        val content = tags.singleOrNull()?.attr("content") ?: return ""
+        val target = Regex("""^\s*\d+(?:\.\d+)?\s*;\s*url\s*=\s*(.+)$""", RegexOption.IGNORE_CASE)
+            .matchEntire(content)?.groupValues?.get(1) ?: return ""
+        return target.trim().removeSurrounding("\"").removeSurrounding("'")
+    }
 
     fun suggestion(): Suggestion {
         val known = url.encodedPath.endsWith("/login.xml", true) ||
@@ -52,8 +68,7 @@ internal class PortalPage(private val url: HttpUrl, html: String) {
         if (form.selectFirst("[autocomplete~=\\b(new-password|one-time-code)\\b], " +
                 "[data-sitekey], iframe, .g-recaptcha, .h-captcha, .cf-turnstile") != null) return null
         val target = form.attr("action").ifBlank { url.toString() }
-        val action = url.resolve(target)?.takeIf { url.sameOrigin(it) && secureUrl(it.toString()) != null }
-            ?: return null
+        val action = url.redirectTarget(target) ?: return null
         val inputs = form.select("input")
         val password = inputs.singleOrNull { it.attr("type").equals("password", true) } ?: return null
         val username = inputs.singleOrNull {
