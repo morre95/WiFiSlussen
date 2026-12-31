@@ -1,0 +1,16 @@
+<resources xmlns:tools="http://schemas.android.com/tools" tools:locale="sv">
+    <string name="app_name">WiFiSlussen</string>
+    <string name="service_name">WiFiSlussen • Formulär</string>
+    <string name="portal_title">WiFiSlussen\n%1$s</string>
+    <string name="cancel">Avbryt</string>
+    <string name="service_description">Fyller i och skickar ett portalformulär i WiFiSlussen för ett nät och en HTTPS-adress som du har godkänt. Läser inte andra appar.</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#006B62</item>
+        <item name="android:windowBackground">#F5F7F6</item>
+    </style>
+    <item type="id" name="portal_form"/>
+    <item type="id" name="portal_user"/>
+    <item type="id" name="portal_password"/>
+    <item type="id" name="portal_submit"/>
+</resources>
