@@ -16,13 +16,15 @@ import kotlinx.coroutines.flow.*
 import se.wifislussen.R
 import se.wifislussen.SlussenApp
 import se.wifislussen.WifiStatus
-import se.wifislussen.data.PortalType
 import se.wifislussen.data.Profile
 import se.wifislussen.portal.*
 import se.wifislussen.ui.MainActivity
 
 private data class WifiLink(val network: Network, val ssid: String?, val state: LinkState)
-private data class Decision(val link: WifiLink?, val profile: Profile?, val ignored: Boolean)
+private data class Decision(val link: WifiLink?, val profile: Profile?, val ignored: Boolean) {
+    fun sessionKey() = if (link == null || profile == null) this
+        else copy(link = link.copy(state = link.state.sessionKey()))
+}
 
 fun Context.canMonitor() = listOf(
     Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.NEARBY_WIFI_DEVICES,
@@ -84,9 +86,8 @@ class WifiService : Service() {
             try {
                 combine(link, app.repository.profiles, app.repository.ignored) { wifi, rows, ignored ->
                     val account = rows.firstOrNull { it.ssid == wifi?.ssid }
-                    if (account == null || wifi == null) Decision(wifi, null, wifi?.ssid in ignored)
-                    else Decision(wifi.copy(state = wifi.state.forProfile()), account, false)
-                }.distinctUntilChanged().collectLatest { decision ->
+                    Decision(wifi, account, account == null && wifi?.ssid in ignored)
+                }.distinctUntilChangedBy { it.sessionKey() }.collectLatest { decision ->
                     try {
                         handle(decision)
                     } catch (e: CancellationException) {
@@ -137,29 +138,40 @@ class WifiService : Service() {
             }
             return
         }
-        val result = loginSession(attempt = { number ->
-            update("Loggar in · försök $number av $MAX_ATTEMPTS")
-            val client = PortalClient(wifiClient(wifi.network))
-            when (profile.portalType) {
-                PortalType.SOPHOS -> client.sophos(profile)
-                PortalType.FORM -> {
-                    val form = client.readForm(profile) ?: return@loginSession Outcome.UNSUPPORTED
+        val transport = wifiClient(wifi.network)
+        val result = loginSession(
+            states = link.map { current ->
+                current?.takeIf { it.network == wifi.network && it.ssid == ssid }?.state ?: LinkState.WAITING
+            },
+            probe = { PortalClient(transport).matchesPortal(profile.portalUrl) },
+            waiting = { update("Internet saknas. Väntar på en bekräftad portal.") },
+            attempt = { number ->
+                update("Loggar in · försök $number av $MAX_ATTEMPTS")
+                PortalClient(transport).login(profile) { form ->
                     update("Väntar på formulärhjälpen")
-                    if (app.forms.confirm(profile, form)) client.submit(profile, form)
-                    else Outcome.CANCELLED
+                    app.forms.connected.value && app.forms.confirm(profile, form)
                 }
-            }
-        }, sent = {
-            submitted = wifi.network to profile
-            update("Kontrollerar anslutningen…")
-            manager.reportNetworkConnectivity(wifi.network, true)
-        })
-        submitted = null
+            },
+            sent = {
+                submitted = wifi.network to profile
+                update("Kontrollerar anslutningen…")
+                manager.reportNetworkConnectivity(wifi.network, true)
+            },
+        )
+        // A validation callback can reach the live state before collectLatest cancels us.
+        if (link.value?.state == LinkState.ONLINE) return
+        if (result != Outcome.ACCEPTED && result != Outcome.SENT) submitted = null
         update(when (result) {
+            Outcome.SENT -> "Ingen bekräftelse efter fem försök. Väntar på internet."
+            Outcome.ACCEPTED -> "Portalen godkände inloggningen. Väntar på internet."
+            Outcome.INVALID_CREDENTIALS -> "Kontrollera användarnamn och lösenord."
+            Outcome.ACCOUNT_BLOCKED -> "Kontot är spärrat eller har gått ut. Kontakta nätägaren."
+            Outcome.LIMIT_REACHED -> "Kontots kvot eller enhetsgräns har nåtts."
+            Outcome.RATE_LIMITED -> "För många försök. Vänta innan du försöker igen."
             Outcome.REJECTED -> "Inloggningen nekades. Kontrollera kontot."
             Outcome.CANCELLED -> "Formuläret avbröts. Kontrollera tillgänglighetstjänsten."
             Outcome.UNSUPPORTED -> "Kontrollera HTTPS-adressen eller logga in manuellt."
-            else -> "Ingen internetanslutning efter fem försök"
+            Outcome.RETRY -> "Ingen internetanslutning efter fem försök"
         })
     }
 
