@@ -8,7 +8,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Serializable
-enum class PortalType { SOPHOS, FORM }
+enum class PortalType { SOPHOS, FORM, ASSISTED_FORM }
 
 @Serializable
 @Entity(tableName = "profiles", primaryKeys = ["ssid", "username"])

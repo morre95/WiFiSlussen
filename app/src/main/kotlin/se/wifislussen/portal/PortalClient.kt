@@ -12,6 +12,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.*
 import se.wifislussen.data.Profile
+import se.wifislussen.data.PortalType
 import se.wifislussen.data.secureUrl
 
 private const val DISCOVERY = "http://connectivitycheck.gstatic.com/generate_204"
@@ -58,8 +59,14 @@ class PortalClient(base: OkHttpClient) {
         }
     }
 
-    suspend fun readForm(profile: Profile): PortalForm? =
-        readPage(requireNotNull(secureUrl(profile.portalUrl)))?.form()
+    /** Only the explicitly selected assisted mode may open a window. */
+    suspend fun login(profile: Profile, confirm: suspend (PortalForm) -> Boolean): Outcome {
+        if (profile.portalType == PortalType.SOPHOS) return sophos(profile)
+        val url = requireNotNull(secureUrl(profile.portalUrl))
+        val form = readPage(url)?.form() ?: return Outcome.UNSUPPORTED
+        if (profile.portalType == PortalType.ASSISTED_FORM && !confirm(form)) return Outcome.CANCELLED
+        return submit(profile, form)
+    }
 
     private suspend fun readPage(url: HttpUrl): PortalPage? {
         val html = execute(Request.Builder().url(url).build()) { response ->
@@ -69,7 +76,7 @@ class PortalClient(base: OkHttpClient) {
         return withContext(Dispatchers.Default) { PortalPage(url, html) }
     }
 
-    suspend fun sophos(profile: Profile): Outcome {
+    private suspend fun sophos(profile: Profile): Outcome {
         val url = requireNotNull(secureUrl(profile.portalUrl)).sophosEndpoint()
         // TODO: Verify the optional 'a' and 'producttype' fields on each appliance firmware.
         val body = FormBody.Builder().add("mode", "191")
@@ -78,7 +85,7 @@ class PortalClient(base: OkHttpClient) {
         return post(url, body)
     }
 
-    suspend fun submit(profile: Profile, form: PortalForm): Outcome {
+    private suspend fun submit(profile: Profile, form: PortalForm): Outcome {
         val page = requireNotNull(secureUrl(profile.portalUrl))
         require(page.sameOrigin(form.action))
         val body = FormBody.Builder().apply {

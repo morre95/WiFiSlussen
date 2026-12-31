@@ -29,7 +29,7 @@ class PortalTest {
         MockWebServer().use { server ->
             server.start()
             server.enqueue(MockResponse.Builder().code(307).addHeader("Location", "https://other.example").build())
-            val result = runBlocking { local(server).sophos(profile) }
+            val result = runBlocking { local(server).login(profile) { error("Unexpected UI") } }
             assertEquals(Outcome.SENT, result)
             val request = server.takeRequest()
             assertEquals("/login.xml", request.url.encodedPath)
@@ -47,14 +47,25 @@ class PortalTest {
             val client = local(server)
             runBlocking {
                 val p = profile.copy(portalType = PortalType.FORM)
-                val form = requireNotNull(client.readForm(p))
-                assertEquals(Outcome.REJECTED, client.submit(p, form))
+                assertEquals(Outcome.REJECTED, client.login(p) { error("Unexpected UI") })
             }
             assertEquals("GET", server.takeRequest().method)
             val post = server.takeRequest()
             assertEquals("/login", post.url.encodedPath)
             assertEquals("session=abc", post.headers["Cookie"])
             assertEquals("token=x%26y&send=ok&email=a%2Bb&pass=x%26%3Dy", post.body!!.utf8())
+        }
+    }
+
+    @Test fun onlyExplicitAssistedModeWaitsForConfirmationAndRespectsCancellation() {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().body(html).build())
+            val result = runBlocking {
+                local(server).login(profile.copy(portalType = PortalType.ASSISTED_FORM)) { false }
+            }
+            assertEquals(Outcome.CANCELLED, result)
+            assertEquals(1, server.requestCount)
         }
     }
 
@@ -76,6 +87,9 @@ class PortalTest {
             html.replace("/login", "https://guest.example:9090/login"),
             html.replace("/login", "//evil.example/"), html.replace("/login", "http://guest.example/"),
             html.replace("<button", "<input type=checkbox name=terms><button"),
+            html.replace("type=password", "type=password autocomplete=new-password"),
+            html.replace("type=password", "type=password autocomplete=one-time-code"),
+            html.replace("<button", "<div class=g-recaptcha></div><button"),
             html.replace("<button", "<button formaction='https://evil.example'"),
         )
         invalid.forEach { assertNull(PortalPage(page.toHttpUrl(), it).form()) }

@@ -16,7 +16,7 @@ För `adb install` behöver du en ansluten emulator eller en telefon med USB-fel
 ## Första användningen
 
 1. Öppna **WiFiSlussen** och välj **Aktivera bevakning**. Ge tillgång till enheter i närheten och exakt plats. Låt Androids platsfunktion vara på för att nätverksnamnet ska vara läsbart. Tillåt aviseringar för att upptäcka nya portaler med appen i bakgrunden.
-2. För en portal med ett vanligt HTML-formulär, aktivera **WiFiSlussen • Formulär** under Androids tillgänglighetsinställningar. Tjänsten kan öppna WiFiSlussens egen formulärvy, fylla i två fält och trycka på skicka. Sophos kräver ingen tillgänglighetstjänst.
+2. Vanliga HTML-formulär och Sophos fungerar i bakgrunden utan tillgänglighetstjänst. Om du tidigare aktiverat **WiFiSlussen • Formulär** kan du stänga av den i Androids inställningar.
 3. Anslut telefonen till Wi-Fi. När Android upptäcker en portal visas **Godkänn nätet?** i appen. Öppna aviseringen om appen ligger i bakgrunden. Kontrollera SSID, portaltyp och hela HTTPS-adressen med nätägaren. Ange dina uppgifter och välj **Ja, godkänn**. Utan en sparad profil behöver appen uppgifterna första gången.
 4. Nästa gång samma nät kräver inloggning försöker appen själv. **Nej, fråga inte igen** sparar ett lokalt avslag. Du kan godkänna nätet senare med **+ Lägg till**.
 
@@ -27,7 +27,8 @@ Bevakning är en användarstartad förgrundstjänst med en löpande avisering. P
 Välj **+ Lägg till** och skriv nätets exakta namn, inklusive stora och små bokstäver. Välj inloggningssätt.
 
 - **Sophos** använder `https://portal.example:8090/login.xml` som exempel. Appen behåller värd och port, sätter sökvägen till `/login.xml` och skickar ett formulärkodat POST-anrop med `mode=191`.
-- **Formulär** behöver HTTPS-adressen till själva inloggningssidan. Appen hämtar sidan på det berörda Wi-Fi-nätet. Den läser ut ett entydigt POST-formulär med användarnamn, lösenord och en skicka-knapp. WiFiSlussen visar formuläret med Android-kontroller i en egen aktivitet. Tillgänglighetstjänsten arbetar enbart i den vyn. Vid inskick följer dolda fält och tillfälliga cookies med till samma HTTPS-värd och port.
+- **Formulär** hämtar inloggningssidan över Wi-Fi och skickar ett entydigt POST-formulär med användarnamn, lösenord, dolda fält och tillfälliga cookies till samma HTTPS-värd och port. Det gäller även befintliga `FORM`-profiler. Formulär med exempelvis samtyckesrutor eller krav på engångskod behöver manuell inloggning.
+- **Använd formulärhjälpen i en synlig vy** är ett frivilligt läge för samma formulär. Det kräver att **WiFiSlussen • Formulär** är aktiv under Androids tillgänglighetsinställningar. Tjänsten fyller bara i WiFiSlussens egen vy. Avbryter du vyn skickas inga uppgifter.
 
 Ange användarnamn och lösenord. **Spara profil** godkänner och väljer kontot. Flera användarnamn kan ha samma SSID. **Använd automatiskt** byter konto utan att prova alternativa konton vid ett avslag. **Redigera** ändrar profilen. **Radera** tar bort ett konto. När det sista kontot tas bort sparas ett avslag för nätet.
 

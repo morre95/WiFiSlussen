@@ -70,7 +70,7 @@ private fun Fields(
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(type == PortalType.SOPHOS, { type = PortalType.SOPHOS }, { Text("Sophos") })
-        FilterChip(type == PortalType.FORM, { type = PortalType.FORM }, { Text("Formulär") })
+        FilterChip(type != PortalType.SOPHOS, { type = PortalType.FORM }, { Text("Formulär") })
     }
     OutlinedTextField(url, { url = it }, width, singleLine = true,
         label = { Text("Portalens HTTPS-adress") },
@@ -95,9 +95,16 @@ private fun Fields(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
     }
     val selectedPassword = if (useCode) suggestion?.password.orEmpty() else password
-    if (type == PortalType.FORM && !forms) {
-        Text("Aktivera formulärhjälpen för automatisk inloggning i WiFiSlussen.")
-        TextButton(accessibility) { Text("Öppna tillgänglighet") }
+    if (type != PortalType.SOPHOS) {
+        val assisted = type == PortalType.ASSISTED_FORM
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Checkbox(assisted, { type = if (it) PortalType.ASSISTED_FORM else PortalType.FORM })
+            Text("Använd formulärhjälpen i en synlig vy")
+        }
+        if (assisted && !forms) {
+            Text("Aktivera tillgänglighetstjänsten eller avmarkera för inloggning i bakgrunden.")
+            TextButton(accessibility) { Text("Öppna tillgänglighet") }
+        }
     }
     Text("Det sparade kontot används automatiskt på det här nätet.", style = MaterialTheme.typography.bodyMedium)
     if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)

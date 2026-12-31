@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.*
 import se.wifislussen.R
 import se.wifislussen.SlussenApp
 import se.wifislussen.WifiStatus
-import se.wifislussen.data.PortalType
 import se.wifislussen.data.Profile
 import se.wifislussen.portal.*
 import se.wifislussen.ui.MainActivity
@@ -140,14 +139,9 @@ class WifiService : Service() {
         val result = loginSession(attempt = { number ->
             update("Loggar in · försök $number av $MAX_ATTEMPTS")
             val client = PortalClient(wifiClient(wifi.network))
-            when (profile.portalType) {
-                PortalType.SOPHOS -> client.sophos(profile)
-                PortalType.FORM -> {
-                    val form = client.readForm(profile) ?: return@loginSession Outcome.UNSUPPORTED
-                    update("Väntar på formulärhjälpen")
-                    if (app.forms.confirm(profile, form)) client.submit(profile, form)
-                    else Outcome.CANCELLED
-                }
+            client.login(profile) { form ->
+                update("Väntar på formulärhjälpen")
+                app.forms.connected.value && app.forms.confirm(profile, form)
             }
         }, sent = {
             submitted = wifi.network to profile

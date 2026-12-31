@@ -78,7 +78,7 @@ fun Permissions(
         Surface(shape = RoundedCornerShape(20.dp), color = Color.White) {
             Column(Modifier.padding(16.dp)) {
                 Text("Formulärhjälp · valfri", fontWeight = FontWeight.Bold)
-                Text("Tillgänglighetstjänsten fyller i och skickar formulär i WiFiSlussen. Sophos klarar sig utan den.",
+                Text("Vanliga formulär skickas i bakgrunden. Tillgänglighetstjänsten behövs bara om du väljer en synlig formulärvy i profilen.",
                     style = MaterialTheme.typography.bodyMedium, color = muted)
                 TextButton(accessibility) { Text(if (enabled) "Aktiv · ändra i Android" else "Öppna tillgänglighet") }
             }
@@ -145,7 +145,11 @@ fun Home(
             Surface(shape = RoundedCornerShape(20.dp)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp, 12.dp)) {
                     Text(profile.ssid, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    val type = if (profile.portalType == PortalType.SOPHOS) "Sophos" else "Formulär"
+                    val type = when (profile.portalType) {
+                        PortalType.SOPHOS -> "Sophos"
+                        PortalType.FORM -> "Formulär"
+                        PortalType.ASSISTED_FORM -> "Formulärhjälp"
+                    }
                     Text("${profile.username} · $type")
                     val time = profile.lastLoginAt?.let {
                         Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault())

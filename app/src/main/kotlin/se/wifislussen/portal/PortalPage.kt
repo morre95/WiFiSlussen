@@ -49,6 +49,8 @@ internal class PortalPage(private val url: HttpUrl, html: String) {
         if (form.hasAttr("enctype") &&
             !form.attr("enctype").equals("application/x-www-form-urlencoded", true)) return null
         if (form.select("[formaction], [formmethod], select, textarea, [disabled], [form]").isNotEmpty()) return null
+        if (form.selectFirst("[autocomplete~=\\b(new-password|one-time-code)\\b], " +
+                "[data-sitekey], iframe, .g-recaptcha, .h-captcha, .cf-turnstile") != null) return null
         val target = form.attr("action").ifBlank { url.toString() }
         val action = url.resolve(target)?.takeIf { url.sameOrigin(it) && secureUrl(it.toString()) != null }
             ?: return null
