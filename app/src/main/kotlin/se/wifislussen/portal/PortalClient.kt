@@ -7,9 +7,13 @@ import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.*
+import okio.BufferedSink
 import se.wifislussen.data.Profile
 import se.wifislussen.data.PortalType
 import se.wifislussen.data.secureUrl
@@ -17,6 +21,7 @@ import se.wifislussen.data.secureUrl
 private const val DISCOVERY = "http://connectivitycheck.gstatic.com/generate_204"
 private const val MAX_PAGE = 262144L
 private const val MAX_REDIRECTS = 5
+private const val PAGE_TIMEOUT_MS = 45_000L
 
 fun wifiClient(network: Network) = OkHttpClient.Builder()
     .socketFactory(network.socketFactory)
@@ -45,27 +50,51 @@ private class FormCookies : CookieJar {
 private data class Landing(val target: String? = null, val page: PortalPage? = null)
 private class PortalFailure(val outcome: Outcome) : IOException()
 
+// Even if the server responds with Retry-After: 0, retries belong to the session budget.
+private class LoginBody(private val form: FormBody) : RequestBody() {
+    override fun contentType() = form.contentType()
+    override fun contentLength() = form.contentLength()
+    override fun writeTo(sink: BufferedSink) = form.writeTo(sink)
+    override fun isOneShot() = true
+}
+
 class PortalClient(base: OkHttpClient) {
     private val client = base.newBuilder()
-        .callTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .followRedirects(false)
         .followSslRedirects(false)
+        // OkHttp can replay a GET on 503 even with connection retries disabled.
+        .addNetworkInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            if (response.code == 503 && response.header("Retry-After")?.toLongOrNull() == 0L) {
+                response.newBuilder().removeHeader("Retry-After").build()
+            } else response
+        }
         .cookieJar(FormCookies())
         .build()
 
     // Isolate the plaintext discovery request from all HTTPS cookies and credentials.
     private val anonymous = client.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
 
-    suspend fun portalLocation(): HttpUrl? {
+    private suspend fun portalLocation(): HttpUrl? {
         val landing = getLanding(DISCOVERY, anonymous)
         return landing.target?.let(::secureUrl)
+    }
+
+    suspend fun matchesPortal(approvedUrl: String): Boolean {
+        val approved = secureUrl(approvedUrl) ?: return false
+        val location = portalLocation() ?: return false
+        return approved.sameOrigin(location)
     }
 
     suspend fun discover(): Suggestion {
         val url = portalLocation() ?: return Suggestion()
         return try {
-            val page = readPage(url) ?: return Suggestion(url.toString())
+            val page = readPage(url)
             val suggestion = withContext(Dispatchers.Default) { page.suggestion() }
             // Repeat the GET chain on reconnect to obtain fresh cookies and session URLs.
             if (suggestion.type == PortalType.FORM) suggestion.copy(url = url.toString()) else suggestion
@@ -79,7 +108,7 @@ class PortalClient(base: OkHttpClient) {
         if (profile.portalType == PortalType.SOPHOS) return sophos(profile)
         val url = requireNotNull(secureUrl(profile.portalUrl))
         val page = try {
-            readPage(url) ?: return Outcome.UNSUPPORTED
+            readPage(url)
         } catch (e: PortalFailure) {
             return e.outcome
         }
@@ -88,16 +117,20 @@ class PortalClient(base: OkHttpClient) {
         return submit(profile, form)
     }
 
-    private suspend fun readPage(start: HttpUrl): PortalPage? {
+    private suspend fun readPage(start: HttpUrl): PortalPage =
+        withTimeoutOrNull(PAGE_TIMEOUT_MS) { followRedirects(start) }
+            ?: throw PortalFailure(Outcome.RETRY)
+
+    private suspend fun followRedirects(start: HttpUrl): PortalPage {
         val visited = mutableSetOf<HttpUrl>()
         var url = start
         repeat(MAX_REDIRECTS + 1) {
-            if (!visited.add(url)) return null
+            if (!visited.add(url)) throw PortalFailure(Outcome.UNSUPPORTED)
             val result = getLanding(url.toString(), client)
-            val target = result.target ?: return result.page
-            url = url.redirectTarget(target) ?: return null
+            val target = result.target ?: return result.page ?: throw PortalFailure(Outcome.UNSUPPORTED)
+            url = url.redirectTarget(target) ?: throw PortalFailure(Outcome.UNSUPPORTED)
         }
-        return null
+        throw PortalFailure(Outcome.UNSUPPORTED)
     }
 
     // Only GETs are navigable. A 307/308 after a POST must never replay the body.
@@ -138,10 +171,15 @@ class PortalClient(base: OkHttpClient) {
     }
 
     private suspend fun post(url: HttpUrl, body: FormBody): Outcome =
-        execute(Request.Builder().url(url).post(body).build()) { response ->
+        execute(Request.Builder().url(url).post(LoginBody(body)).build()) { response ->
             httpFailure(response.code) ?: when {
                 response.isRedirect -> Outcome.SENT
-                response.isSuccessful -> portalResponse(response.peekBody(32_768).string())
+                response.isSuccessful -> try {
+                    portalResponse(response.peekBody(32_768).string())
+                } catch (_: IOException) {
+                    // The portal received the POST. A broken response body may hide a success.
+                    Outcome.SENT
+                }
                 else -> Outcome.RETRY
             }
         }
@@ -150,8 +188,9 @@ class PortalClient(base: OkHttpClient) {
         request: Request,
         transport: OkHttpClient = client,
         read: (Response) -> T,
-    ): T =
-        suspendCancellableCoroutine { continuation ->
+    ): T {
+        currentCoroutineContext().ensureActive()
+        return suspendCancellableCoroutine { continuation ->
             val call = transport.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
@@ -161,4 +200,5 @@ class PortalClient(base: OkHttpClient) {
                 }
             })
         }
+    }
 }

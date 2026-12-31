@@ -207,6 +207,71 @@ class PortalTest {
         }
     }
 
+    @Test fun lossProbeOnlyAcceptsApprovedHttpsOriginAndNeverFollowsRedirects() {
+        MockWebServer().use { server ->
+            server.start()
+            val cases = mapOf(
+                "https://guest.example:8090/session?key=123" to true,
+                "http://guest.example:8090/portal" to false,
+                "https://guest.example/portal" to false,
+                "https://guest.example.other:8090/portal" to false,
+                "https://user@guest.example:8090/portal" to false,
+            )
+            server.enqueue(MockResponse.Builder().code(204).build())
+            val client = local(server)
+            runBlocking {
+                assertFalse(client.matchesPortal(page))
+                for ((location, expected) in cases) {
+                    server.enqueue(MockResponse.Builder().code(302).addHeader("Location", location).build())
+                    assertEquals(expected, client.matchesPortal(page))
+                }
+            }
+            assertEquals(1 + cases.size, server.requestCount)
+            repeat(server.requestCount) {
+                val request = server.takeRequest()
+                assertEquals("GET", request.method)
+                assertEquals("/generate_204", request.url.encodedPath)
+                assertNull(request.url.query)
+                assertNull(request.headers["Cookie"])
+                assertNull(request.headers["Authorization"])
+                assertEquals(0L, request.bodySize)
+            }
+        }
+    }
+
+    @Test fun transportDoesNotReplayPostOnImmediateRetryHeader() {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().code(503).addHeader("Retry-After", "0").build())
+            server.enqueue(MockResponse.Builder().code(200).build())
+            val outcome = runBlocking { local(server).login(profile) { error("Unexpected UI") } }
+            assertEquals(Outcome.RETRY, outcome)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun unreadableBodyAfterSuccessfulPostWaitsForValidation() {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().addHeader("Content-Encoding", "gzip").body("broken").build())
+            val result = runBlocking { local(server).login(profile) { error("Unexpected UI") } }
+            assertEquals(Outcome.SENT, result)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun anonymousCheckIsOneGetEvenIfServerAsksForImmediateRetry() {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().code(503).addHeader("Retry-After", "0").build())
+            server.enqueue(MockResponse.Builder().code(302).addHeader("Location", page).build())
+            assertThrows(java.io.IOException::class.java) {
+                runBlocking { local(server).matchesPortal(page) }
+            }
+            assertEquals(1, server.requestCount)
+        }
+    }
+
     @Test fun ambiguousFormsAndUnapprovedDestinationsAreRejected() {
         val invalid = listOf(
             html + html, html.replace("post", "get"),
